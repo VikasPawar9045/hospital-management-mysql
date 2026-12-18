@@ -21,29 +21,26 @@ JOIN doctors d  ON a.doctor_id  = d.doctor_id
 JOIN rooms r    ON a.room_id    = r.room_id
 WHERE a.status = 'Admitted';
 
--- Doctor workload summary (appointments + admissions handled)
+-- Aggregate bookings and stays separately to avoid multiplying them on joins.
 CREATE VIEW vw_doctor_workload AS
-SELECT
-    d.doctor_id,
-    CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
-    d.specialization,
-    COUNT(DISTINCT ap.appointment_id) AS total_appointments,
-    COUNT(DISTINCT ad.admission_id)   AS total_admissions
+SELECT d.doctor_id, CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
+       d.specialization, COALESCE(ap.n, 0) AS total_appointments,
+       COALESCE(ad.n, 0) AS total_admissions
 FROM doctors d
-LEFT JOIN appointments ap ON d.doctor_id = ap.doctor_id
-LEFT JOIN admissions ad   ON d.doctor_id = ad.doctor_id
-GROUP BY d.doctor_id, doctor_name, d.specialization;
+LEFT JOIN (SELECT doctor_id, COUNT(*) AS n FROM appointments GROUP BY doctor_id) ap
+       ON ap.doctor_id = d.doctor_id
+LEFT JOIN (SELECT doctor_id, COUNT(*) AS n FROM admissions GROUP BY doctor_id) ad
+       ON ad.doctor_id = d.doctor_id;
 
--- Revenue generated per department (via admissions -> billing)
+-- Keep teams with no bills. Only fully paid invoices enter total_revenue.
 CREATE VIEW vw_department_revenue AS
-SELECT
-    dep.department_id,
-    dep.department_name,
-    COALESCE(SUM(b.total_amount), 0) AS total_revenue
+SELECT dep.department_id, dep.department_name, COUNT(b.bill_id) AS bill_count,
+       COALESCE(SUM(b.total_amount), 0) AS billed_inr,
+       SUM(CASE WHEN b.payment_status = 'Paid' THEN b.total_amount ELSE 0 END) AS total_revenue
 FROM departments dep
-JOIN doctors doc      ON dep.department_id = doc.department_id
-JOIN admissions a     ON doc.doctor_id     = a.doctor_id
-JOIN billing b        ON a.admission_id    = b.admission_id
+LEFT JOIN doctors doc ON doc.department_id = dep.department_id
+LEFT JOIN admissions a ON a.doctor_id = doc.doctor_id
+LEFT JOIN billing b ON b.admission_id = a.admission_id
 GROUP BY dep.department_id, dep.department_name;
 
 -- Full medical history for a patient (admissions + attending doctor + room)
@@ -68,6 +65,6 @@ SELECT
     room_type,
     SUM(bed_capacity) AS total_beds,
     SUM(occupied_beds) AS occupied_beds,
-    ROUND(SUM(occupied_beds) / SUM(bed_capacity) * 100, 2) AS occupancy_rate_pct
+    ROUND(SUM(occupied_beds) / NULLIF(SUM(bed_capacity), 0) * 100, 2) AS occupancy_rate_pct
 FROM rooms
 GROUP BY room_type;
