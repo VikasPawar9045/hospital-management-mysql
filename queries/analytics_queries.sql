@@ -1,152 +1,100 @@
--- =====================================================
--- Hospital Management System - Analytics & Reporting Queries
--- These showcase CTEs, window functions, and advanced
--- aggregations useful for a Data Analyst portfolio.
--- =====================================================
-
+-- Vikas Pawar | Hospital operations | MySQL 8 | INR
 USE hospital_management;
+SET @as_of = DATE('2026-07-02');
 
--- ---------------------------------------------------------------
--- 1. Monthly revenue trend with running total (window function)
--- ---------------------------------------------------------------
-SELECT
-    DATE_FORMAT(bill_date, '%Y-%m') AS month,
-    SUM(total_amount) AS monthly_revenue,
-    SUM(SUM(total_amount)) OVER (ORDER BY DATE_FORMAT(bill_date, '%Y-%m')) AS running_total
-FROM billing
-GROUP BY month
-ORDER BY month;
+-- 1. Monthly bill value and paid invoice value by issue month.
+-- The sample contains no payment dates or instalment amounts.
+WITH monthly AS (
+    SELECT DATE_FORMAT(bill_date, '%Y-%m') AS bill_month, COUNT(*) AS bills,
+           SUM(total_amount) AS billed_inr,
+           SUM(CASE WHEN payment_status = 'Paid' THEN total_amount ELSE 0 END) AS fully_paid_inr
+    FROM billing GROUP BY bill_month
+)
+SELECT bill_month, bills, billed_inr, fully_paid_inr,
+       SUM(billed_inr) OVER (ORDER BY bill_month ROWS UNBOUNDED PRECEDING) AS running_billed_inr
+FROM monthly ORDER BY bill_month;
 
--- ---------------------------------------------------------------
--- 2. Rank doctors by number of patients treated, within each department
--- ---------------------------------------------------------------
-SELECT
-    department_name,
-    doctor_name,
-    total_admissions,
-    RANK() OVER (PARTITION BY department_name ORDER BY total_admissions DESC) AS dept_rank
-FROM (
-    SELECT
-        dep.department_name,
-        CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
-        COUNT(a.admission_id) AS total_admissions
-    FROM doctors d
-    JOIN departments dep ON d.department_id = dep.department_id
-    LEFT JOIN admissions a ON d.doctor_id = a.doctor_id
-    GROUP BY dep.department_name, doctor_name
-) AS doctor_stats
-ORDER BY department_name, dept_rank;
+-- 2. Rank doctors by admissions within each department, including zeroes.
+SELECT dep.department_name, d.doctor_id, w.doctor_name, w.total_admissions,
+       RANK() OVER (PARTITION BY dep.department_id ORDER BY w.total_admissions DESC) AS dept_rank
+FROM doctors d JOIN departments dep ON dep.department_id = d.department_id
+JOIN vw_doctor_workload w ON w.doctor_id = d.doctor_id
+ORDER BY dep.department_name, dept_rank, d.doctor_id;
 
--- ---------------------------------------------------------------
--- 3. Average length of stay (in days) per department
--- ---------------------------------------------------------------
-SELECT
-    dep.department_name,
-    ROUND(AVG(TIMESTAMPDIFF(HOUR, a.admission_date,
-            COALESCE(a.discharge_date, NOW())) / 24), 1) AS avg_stay_days
-FROM admissions a
-JOIN doctors d      ON a.doctor_id = d.doctor_id
-JOIN departments dep ON d.department_id = dep.department_id
-GROUP BY dep.department_name
-ORDER BY avg_stay_days DESC;
+-- 3. Calculate average stay only for completed admissions.
+SELECT dep.department_name, COUNT(*) AS completed_stays,
+       ROUND(AVG(TIMESTAMPDIFF(MINUTE, a.admission_date, a.discharge_date)) / 1440, 2) AS avg_stay_days
+FROM admissions a JOIN doctors d ON d.doctor_id = a.doctor_id
+JOIN departments dep ON dep.department_id = d.department_id
+WHERE a.status = 'Discharged' AND a.discharge_date >= a.admission_date
+GROUP BY dep.department_id, dep.department_name
+ORDER BY avg_stay_days DESC, dep.department_name;
 
--- ---------------------------------------------------------------
--- 4. Bed occupancy rate by room type
--- ---------------------------------------------------------------
-SELECT
-    room_type,
-    SUM(bed_capacity)  AS total_beds,
-    SUM(occupied_beds) AS occupied_beds,
-    ROUND(SUM(occupied_beds) / SUM(bed_capacity) * 100, 2) AS occupancy_rate_pct
-FROM rooms
-GROUP BY room_type
-ORDER BY occupancy_rate_pct DESC;
+-- 4. Physical capacity and occupied beds by room type.
+SELECT room_type, total_beds, occupied_beds, occupancy_rate_pct
+FROM vw_bed_occupancy ORDER BY occupancy_rate_pct DESC, room_type;
 
--- ---------------------------------------------------------------
--- 5. Patients with more than one admission (potential readmissions)
--- ---------------------------------------------------------------
-WITH admission_counts AS (
-    SELECT patient_id, COUNT(*) AS num_admissions
+-- 5. Consecutive stays starting within 30 days of the preceding discharge.
+WITH stays AS (
+    SELECT patient_id, admission_id, admission_date,
+           LAG(discharge_date) OVER (PARTITION BY patient_id ORDER BY admission_date, admission_id) AS previous_discharge
     FROM admissions
-    GROUP BY patient_id
 )
-SELECT
-    p.patient_id,
-    CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
-    ac.num_admissions
-FROM admission_counts ac
-JOIN patients p ON ac.patient_id = p.patient_id
-WHERE ac.num_admissions > 1
-ORDER BY ac.num_admissions DESC;
+SELECT patient_id, admission_id, admission_date, previous_discharge,
+       TIMESTAMPDIFF(HOUR, previous_discharge, admission_date) AS hours_since_discharge
+FROM stays
+WHERE admission_date BETWEEN previous_discharge AND DATE_ADD(previous_discharge, INTERVAL 30 DAY)
+ORDER BY patient_id, admission_date, admission_id;
 
--- ---------------------------------------------------------------
--- 6. Department revenue share (% of total hospital revenue) using CTE + window function
--- ---------------------------------------------------------------
-WITH dept_revenue AS (
-    SELECT
-        dep.department_name,
-        SUM(b.total_amount) AS revenue
-    FROM departments dep
-    JOIN doctors doc  ON dep.department_id = doc.department_id
-    JOIN admissions a ON doc.doctor_id     = a.doctor_id
-    JOIN billing b    ON a.admission_id    = b.admission_id
-    GROUP BY dep.department_name
+-- 6. Department share of fully paid bills. Keep departments with no bills.
+SELECT department_name, bill_count, billed_inr, total_revenue AS fully_paid_inr,
+       ROUND(100 * total_revenue / NULLIF(SUM(total_revenue) OVER (), 0), 2) AS paid_share_pct
+FROM vw_department_revenue ORDER BY fully_paid_inr DESC, department_id;
+
+-- 7. Age in full years on the admission date.
+SELECT d.doctor_id, CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
+       a.admission_id, p.patient_id,
+       TIMESTAMPDIFF(YEAR, p.date_of_birth, DATE(a.admission_date)) AS age_at_admission
+FROM admissions a JOIN doctors d ON d.doctor_id = a.doctor_id
+JOIN patients p ON p.patient_id = a.patient_id
+ORDER BY d.doctor_id, age_at_admission, a.admission_id;
+
+-- 8. Age of pending and partial bills. Invoice value can exceed the amount due.
+SELECT bill_id, patient_id, total_amount AS invoice_value_inr, payment_status,
+       DATEDIFF(@as_of, bill_date) AS days_since_billing
+FROM billing WHERE payment_status IN ('Pending', 'Partial') AND bill_date <= @as_of
+ORDER BY days_since_billing DESC, bill_id;
+
+-- 9. Most frequent prescription items, with a consistent tie-break.
+SELECT medicine_name, COUNT(*) AS times_prescribed
+FROM prescriptions GROUP BY medicine_name
+ORDER BY times_prescribed DESC, medicine_name LIMIT 3;
+
+-- 10. Exclude still-scheduled visits from the denominator.
+WITH outcomes AS (
+    SELECT doctor_id,
+           COUNT(CASE WHEN status IN ('Completed','No-Show','Cancelled') THEN 1 END) AS closed_bookings,
+           COUNT(CASE WHEN status = 'No-Show' THEN 1 END) AS no_shows,
+           COUNT(CASE WHEN status = 'Cancelled' THEN 1 END) AS cancellations
+    FROM appointments GROUP BY doctor_id
 )
-SELECT
-    department_name,
-    revenue,
-    ROUND(revenue / SUM(revenue) OVER () * 100, 2) AS pct_of_total_revenue
-FROM dept_revenue
-ORDER BY revenue DESC;
+SELECT d.doctor_id, CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
+       COALESCE(o.closed_bookings, 0) AS closed_bookings,
+       COALESCE(o.no_shows, 0) AS no_shows, COALESCE(o.cancellations, 0) AS cancellations,
+       ROUND(100 * (o.no_shows + o.cancellations) / NULLIF(o.closed_bookings, 0), 2) AS missed_pct
+FROM doctors d LEFT JOIN outcomes o ON o.doctor_id = d.doctor_id
+ORDER BY missed_pct DESC, d.doctor_id;
 
--- ---------------------------------------------------------------
--- 7. Doctor's patient age distribution (uses fn_calculate_age function)
--- ---------------------------------------------------------------
-SELECT
-    CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
-    p.patient_id,
-    CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
-    fn_calculate_age(p.date_of_birth) AS patient_age
-FROM admissions a
-JOIN doctors d   ON a.doctor_id  = d.doctor_id
-JOIN patients p  ON a.patient_id = p.patient_id
-ORDER BY doctor_name, patient_age;
-
--- ---------------------------------------------------------------
--- 8. Outstanding (unpaid/partial) bills with days since billing
--- ---------------------------------------------------------------
-SELECT
-    b.bill_id,
-    CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
-    b.total_amount,
-    b.payment_status,
-    DATEDIFF(CURDATE(), b.bill_date) AS days_outstanding
-FROM billing b
-JOIN patients p ON b.patient_id = p.patient_id
-WHERE b.payment_status IN ('Pending', 'Partial')
-ORDER BY days_outstanding DESC;
-
--- ---------------------------------------------------------------
--- 9. Top 3 most-prescribed medicines
--- ---------------------------------------------------------------
-SELECT
-    medicine_name,
-    COUNT(*) AS times_prescribed
-FROM prescriptions
-GROUP BY medicine_name
-ORDER BY times_prescribed DESC
-LIMIT 3;
-
--- ---------------------------------------------------------------
--- 10. Appointment no-show / cancellation rate per doctor
--- ---------------------------------------------------------------
-SELECT
-    CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
-    COUNT(*) AS total_appointments,
-    SUM(CASE WHEN ap.status IN ('Cancelled', 'No-Show') THEN 1 ELSE 0 END) AS missed,
-    ROUND(SUM(CASE WHEN ap.status IN ('Cancelled', 'No-Show') THEN 1 ELSE 0 END)
-          / COUNT(*) * 100, 2) AS missed_rate_pct
-FROM appointments ap
-JOIN doctors d ON ap.doctor_id = d.doctor_id
-GROUP BY doctor_name
-ORDER BY missed_rate_pct DESC;
+-- 11. Compare bed counters with current stays. An empty result means they agree.
+WITH active AS (
+    SELECT room_id, COUNT(*) AS beds_in_use
+    FROM admissions WHERE status = 'Admitted' GROUP BY room_id
+)
+SELECT r.room_number, r.bed_capacity, r.occupied_beds, r.status,
+       COALESCE(a.beds_in_use, 0) AS active_stays
+FROM rooms r LEFT JOIN active a ON a.room_id = r.room_id
+WHERE r.occupied_beds <> COALESCE(a.beds_in_use, 0)
+   OR r.occupied_beds NOT BETWEEN 0 AND r.bed_capacity
+   OR (r.status = 'Occupied' AND r.occupied_beds < r.bed_capacity)
+   OR (r.status = 'Available' AND r.occupied_beds >= r.bed_capacity)
+ORDER BY r.room_number;
