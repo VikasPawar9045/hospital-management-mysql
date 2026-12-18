@@ -1,127 +1,53 @@
-# Hospital Management System — MySQL Database Project
+# Hospital operations and billing analysis
 
-A full-featured relational database for managing hospital operations: patients,
-doctors, departments, admissions, appointments, prescriptions, lab tests,
-billing, and insurance. Built to demonstrate advanced MySQL concepts —
-**triggers, stored procedures, functions, views, indexing, and analytical
-SQL (CTEs + window functions)** — for a real-world healthcare scenario.
+**[Vikas Pawar](https://github.com/VikasPawar9045) · MySQL 8 · Simulated data as of 2 July 2026**
 
-## Entity Relationship Diagram
+How much of the billed amount comes from invoices marked as fully paid? I linked bills to admissions and departments, then compared the results with bed occupancy and appointment activity.
 
-```mermaid
-erDiagram
-    DEPARTMENTS ||--o{ DOCTORS : employs
-    DEPARTMENTS ||--o{ STAFF : employs
-    DEPARTMENTS ||--o{ ROOMS : contains
-    DOCTORS ||--o{ ADMISSIONS : treats
-    DOCTORS ||--o{ APPOINTMENTS : conducts
-    DOCTORS ||--o{ PRESCRIPTIONS : writes
-    DOCTORS ||--o{ LAB_TESTS : orders
-    PATIENTS ||--o{ ADMISSIONS : has
-    PATIENTS ||--o{ APPOINTMENTS : books
-    PATIENTS ||--o{ PRESCRIPTIONS : receives
-    PATIENTS ||--o{ LAB_TESTS : undergoes
-    PATIENTS ||--o{ BILLING : pays
-    PATIENTS ||--o{ INSURANCE : holds
-    ROOMS ||--o{ ADMISSIONS : houses
-    ADMISSIONS ||--o| BILLING : generates
-    APPOINTMENTS ||--o{ PRESCRIPTIONS : results_in
-```
+[Analysis queries](queries/analytics_queries.sql) · [Reporting views](schema/05_views.sql) · [Sample data](data/sample_data.sql)
 
-## Features
+## What the bills show
 
-**Schema design** — 12 normalized tables covering the full patient journey
-from registration through admission, treatment, billing, and discharge, with
-proper foreign keys and constraints throughout.
+| Issue month | Bills | Invoice value | Value of fully paid invoices |
+|---|---:|---:|---:|
+| May 2026 | 2 | ₹68,300 | ₹68,300 |
+| June 2026 | 3 | ₹42,900 | ₹0 |
+| **Total** | **5** | **₹1,11,200** | **₹68,300** |
 
-**Triggers** — automatic room/bed occupancy management on admission and
-discharge, capacity checks that block over-admission, and an audit log that
-records every new patient, patient update, admission, and bill.
+Two June invoices were pending and one ₹12,300 invoice was partially paid. The sample records payment status only. To calculate the exact balance or cash received by month, I would need instalment amounts and payment dates.
 
-**Stored procedures & functions** — `sp_admit_patient`, `sp_discharge_patient`,
-`sp_generate_bill`, `sp_book_appointment` (with clash detection),
-`sp_get_patient_history`, plus `fn_calculate_age` and `fn_department_revenue`.
+## Operations checks
 
-**Views** — ready-made views for active admissions, doctor workload,
-department revenue, full patient history, and bed occupancy by room type.
+- **Occupancy** · Four of 26 beds were occupied. ICU and private rooms each used one of four beds. General rooms used two of 12. Query 11 compares each room counter with its active stays and should return zero rows.
+- **Length of stay** · Query 3 uses the three completed stays. Four open stays remain separate, keeping the result stable on later runs.
+- **Readmissions** · Query 5 checks for a new admission within 30 days after discharge. The sample has none.
+- **Appointments** · Three of eight bookings have a recorded outcome. Query 10 excludes scheduled visits from the rate and leaves it blank for doctors without a closed booking.
 
-**Indexing** — targeted indexes on frequently filtered/joined columns
-(patient name/phone, doctor specialization, appointment dates, billing
-status) plus a full-text index for searching lab results.
+## How the model works
 
-**Analytics queries** — ten portfolio-ready queries using CTEs and window
-functions: monthly revenue trend with running totals, doctor ranking by
-admissions per department, average length of stay, bed occupancy rate,
-readmission detection, revenue share by department, and more.
+Each admission connects a patient, doctor and room. The report assigns each linked bill to the admitting doctor’s department. The workload view aggregates admissions and appointments separately to avoid counting visits more than once.
 
-## Project Structure
+A trigger checks capacity and maintenance status before admission. A discharge releases one bed. I tested the sequence in a two-bed room, including a repeated discharge, and checked that the counter returned to its starting value after rollback.
 
-```
-hospital-management-mysql/
-├── schema/
-│   ├── 01_create_database.sql
-│   ├── 02_create_tables.sql
-│   ├── 03_indexes.sql
-│   ├── 04_triggers.sql
-│   ├── 05_views.sql
-│   └── 06_stored_procedures.sql
-├── data/
-│   └── sample_data.sql
-├── queries/
-│   └── analytics_queries.sql
-└── README.md
-```
+## Run in MySQL Workbench
 
-## Setup
+Use a local MySQL 8.0.16+ development instance with permission to create databases, tables, indexes, triggers, views and routines. If `hospital_management` already exists, use a fresh name throughout the scripts. Run each file in full once, in this order.
 
-Requires MySQL 8.0+ (uses window functions, CTEs, and generated columns).
+1. [Create the database](schema/01_create_database.sql)
+2. [Create the 12 tables](schema/02_create_tables.sql)
+3. [Create indexes](schema/03_indexes.sql)
+4. [Install admission and audit triggers](schema/04_triggers.sql)
+5. [Build the reporting views](schema/05_views.sql)
+6. [Create the procedures and functions](schema/06_stored_procedures.sql)
+7. [Load the sample records](data/sample_data.sql)
+8. [Run the 11 reports and checks](queries/analytics_queries.sql)
 
-```bash
-git clone https://github.com/<your-username>/hospital-management-mysql.git
-cd hospital-management-mysql
-
-mysql -u root -p < schema/01_create_database.sql
-mysql -u root -p < schema/02_create_tables.sql
-mysql -u root -p < schema/03_indexes.sql
-mysql -u root -p < schema/04_triggers.sql
-mysql -u root -p < schema/05_views.sql
-mysql -u root -p < schema/06_stored_procedures.sql
-mysql -u root -p < data/sample_data.sql
-```
-
-Then try the analytics queries:
-
-```bash
-mysql -u root -p hospital_management < queries/analytics_queries.sql
-```
-
-## Example Usage
+I verified the sample on MySQL 8.0.46. These checks should return 4 active stays, 26 beds and ₹68,300 in fully paid bills.
 
 ```sql
--- Admit a patient
-CALL sp_admit_patient(3, 5, 5, 'Pediatric Pneumonia');
-
--- Discharge a patient (automatically frees the room via trigger)
-CALL sp_discharge_patient(8);
-
--- Book an appointment (rejects clashing doctor slots automatically)
-CALL sp_book_appointment(1, 1, '2026-07-10', '10:00:00', 'Follow-up checkup');
-
--- Check current bed occupancy
-SELECT * FROM vw_bed_occupancy;
-
--- See a patient's full medical history
-CALL sp_get_patient_history(1);
+SELECT COUNT(*) AS active_stays FROM vw_active_admissions;
+SELECT SUM(total_beds) AS total_beds FROM vw_bed_occupancy;
+SELECT SUM(total_revenue) AS fully_paid_inr FROM vw_department_revenue;
 ```
 
-## Tech
-
-MySQL 8.0 · Triggers · Stored Procedures · Window Functions · CTEs · Views · Indexing
-
-## Author
-
-Built by Vikas as a portfolio project for Data Analyst / SDET roles.
-
-## License
-
-MIT — free to use and modify.
+This project uses fictional records for analytics practice. [MIT licence](LICENSE)
