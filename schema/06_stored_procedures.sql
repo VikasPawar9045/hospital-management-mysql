@@ -32,7 +32,7 @@ BEGIN
     UPDATE admissions
        SET discharge_date = NOW(),
            status = 'Discharged'
-     WHERE admission_id = p_admission_id;
+     WHERE admission_id = p_admission_id AND status = 'Admitted';
 END$$
 
 -- ---------------------------------------------------------------
@@ -85,8 +85,7 @@ BEGIN
       FROM appointments
      WHERE doctor_id = p_doctor_id
        AND appointment_date = p_date
-       AND appointment_time = p_time
-       AND status = 'Scheduled';
+       AND appointment_time = p_time;
 
     IF v_existing > 0 THEN
         SIGNAL SQLSTATE '45000'
@@ -102,27 +101,22 @@ END$$
 -- ---------------------------------------------------------------
 CREATE FUNCTION fn_calculate_age(p_dob DATE)
 RETURNS INT
-DETERMINISTIC
+NOT DETERMINISTIC
+NO SQL
 BEGIN
     RETURN TIMESTAMPDIFF(YEAR, p_dob, CURDATE());
 END$$
 
 -- ---------------------------------------------------------------
--- Function: total revenue collected for a department
--- ---------------------------------------------------------------
+-- Use the same fully paid invoices as the reporting view.
 CREATE FUNCTION fn_department_revenue(p_department_id INT)
 RETURNS DECIMAL(12,2)
-DETERMINISTIC
+NOT DETERMINISTIC
 READS SQL DATA
 BEGIN
     DECLARE v_total DECIMAL(12,2);
-
-    SELECT COALESCE(SUM(b.total_amount), 0) INTO v_total
-      FROM billing b
-      JOIN admissions a ON b.admission_id = a.admission_id
-      JOIN doctors doc  ON a.doctor_id    = doc.doctor_id
-     WHERE doc.department_id = p_department_id;
-
+    SELECT COALESCE(SUM(total_revenue), 0) INTO v_total
+    FROM vw_department_revenue WHERE department_id = p_department_id;
     RETURN v_total;
 END$$
 
